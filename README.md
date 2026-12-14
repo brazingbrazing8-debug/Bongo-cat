@@ -1,2 +1,2 @@
 # Bongo-cat
-Para fazer live
+Para fazer live de jogos
