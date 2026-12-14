@@ -1,32 +1,39 @@
-name: Criar APK
-on: [push, workflow_dispatch]
+name: Gerar codigo VIP
+on:
+  workflow_dispatch:
+    inputs:
+      id:
+        description: "ID do celular (ex: ABCD-EFGH-IJKL-MNOP)"
+        required: true
 jobs:
-  build:
+  gerar:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - run: unzip -q bongo-cat-android.zip -d proj
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: 17
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: "8.7"
-      - name: Definir versao
+      - name: Gerar codigo
+        env:
+          VIP_PRIVATE_KEY: ${{ secrets.VIP_PRIVATE_KEY }}
+          DEVICE_ID: ${{ github.event.inputs.id }}
         run: |
-          CODE=$((1000 + GITHUB_RUN_NUMBER))
-          NAME=$(cat versao.txt 2>/dev/null || echo "1.0")
-          sed -i "s/versionCode = [0-9]*/versionCode = $CODE/; s/versionName = \"[^\"]*\"/versionName = \"$NAME\"/" proj/app/build.gradle.kts
-          echo "### versionCode: $CODE  |  versionName: $NAME" >> $GITHUB_STEP_SUMMARY
-      - run: gradle assembleDebug
-        working-directory: proj
-      - name: Conferir assinatura
-        run: |
-          APKSIGNER=$(ls $ANDROID_HOME/build-tools/*/apksigner | tail -1)
-          $APKSIGNER verify --print-certs proj/app/build/outputs/apk/debug/app-debug.apk | tee cert.txt
-          grep -qi "f238c4193b837bfb787e2d9878434ec7d3e46f92c652a5a73b879fbdfce05fc7" cert.txt
-      - uses: actions/upload-artifact@v4
-        with:
-          name: BongoCat-APK
-          path: proj/app/build/outputs/apk/debug/app-debug.apk
+          set -e
+          ID=$(printf '%s' "$DEVICE_ID" | tr -d ' -' | tr 'a-z' 'A-Z')
+          if ! printf '%s' "$ID" | grep -Eq '^[A-Z2-7]{16}$'; then
+            echo "ID invalido: precisa ter 16 letras/numeros (ex: ABCD-EFGH-IJKL-MNOP)"
+            exit 1
+          fi
+          BODY=$(printf '%s' "$VIP_PRIVATE_KEY" | sed 's/-----[A-Z ]*-----//g' | tr -d ' \r\n')
+          if [ -z "$BODY" ]; then
+            echo "Falta o segredo VIP_PRIVATE_KEY (Settings > Secrets and variables > Actions)"
+            exit 1
+          fi
+          { echo "-----BEGIN PRIVATE KEY-----"; echo "$BODY" | fold -w 64; echo "-----END PRIVATE KEY-----"; } > key.pem
+          printf '%s' "BONGOVIP|$ID" | openssl dgst -sha256 -sign key.pem | openssl base64 -A | tr '+/' '-_' | tr -d '=' > code.txt
+          rm -f key.pem
+          {
+            echo "### Codigo VIP para $ID"
+            echo
+            echo '```'
+            cat code.txt
+            echo
+            echo '```'
+            echo "Copie o codigo acima e mande para a pessoa. Ele so funciona no celular com esse ID."
+          } >> "$GITHUB_STEP_SUMMARY"
