@@ -1,10 +1,17 @@
-name: Gerar codigo VIP
+name: Gerar codigo (acesso ou VIP)
 on:
   workflow_dispatch:
     inputs:
       id:
         description: "ID do celular (ex: ABCD-EFGH-IJKL-MNOP)"
         required: true
+      tipo:
+        description: "Tipo de codigo: acesso (libera o app) ou vip (libera o app e os recursos VIP)"
+        type: choice
+        options:
+          - acesso
+          - vip
+        default: acesso
 jobs:
   gerar:
     runs-on: ubuntu-latest
@@ -13,6 +20,7 @@ jobs:
         env:
           VIP_PRIVATE_KEY: ${{ secrets.VIP_PRIVATE_KEY }}
           DEVICE_ID: ${{ github.event.inputs.id }}
+          TIPO: ${{ github.event.inputs.tipo }}
         run: |
           set -e
           ID=$(printf '%s' "$DEVICE_ID" | tr -d ' -' | tr 'a-z' 'A-Z')
@@ -20,16 +28,17 @@ jobs:
             echo "ID invalido: precisa ter 16 letras/numeros (ex: ABCD-EFGH-IJKL-MNOP)"
             exit 1
           fi
+          if [ "$TIPO" = "vip" ]; then PREFIXO="BONGOVIP"; else PREFIXO="BONGOACESSO"; fi
           BODY=$(printf '%s' "$VIP_PRIVATE_KEY" | sed 's/-----[A-Z ]*-----//g' | tr -d ' \r\n')
           if [ -z "$BODY" ]; then
             echo "Falta o segredo VIP_PRIVATE_KEY (Settings > Secrets and variables > Actions)"
             exit 1
           fi
           { echo "-----BEGIN PRIVATE KEY-----"; echo "$BODY" | fold -w 64; echo "-----END PRIVATE KEY-----"; } > key.pem
-          printf '%s' "BONGOVIP|$ID" | openssl dgst -sha256 -sign key.pem | openssl base64 -A | tr '+/' '-_' | tr -d '=' > code.txt
+          printf '%s' "$PREFIXO|$ID" | openssl dgst -sha256 -sign key.pem | openssl base64 -A | tr '+/' '-_' | tr -d '=' > code.txt
           rm -f key.pem
           {
-            echo "### Codigo VIP para $ID"
+            echo "### Codigo de $TIPO para $ID"
             echo
             echo '```'
             cat code.txt
@@ -37,3 +46,4 @@ jobs:
             echo '```'
             echo "Copie o codigo acima e mande para a pessoa. Ele so funciona no celular com esse ID."
           } >> "$GITHUB_STEP_SUMMARY"
+
