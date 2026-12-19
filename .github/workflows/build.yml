@@ -1,5 +1,16 @@
 name: Criar APK
-on: [push, workflow_dispatch]
+on:
+  push:
+  workflow_dispatch:
+    inputs:
+      publicar:
+        description: "Publicar a atualizacao para todo mundo?"
+        type: boolean
+        default: false
+      notas:
+        description: "O que mudou nesta versao (aparece no aviso do app)"
+        required: false
+        default: ""
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -16,9 +27,12 @@ jobs:
       - name: Definir versao
         run: |
           CODE=$((1000 + GITHUB_RUN_NUMBER))
-          NAME=$(cat versao.txt 2>/dev/null || echo "1.0")
+          NAME=$(cat versao.txt 2>/dev/null | tr -d '\r\n ' || true)
+          if [ -z "$NAME" ]; then NAME="1.0"; fi
           sed -i "s/versionCode = [0-9]*/versionCode = $CODE/; s/versionName = \"[^\"]*\"/versionName = \"$NAME\"/" proj/app/build.gradle.kts
-          echo "### versionCode: $CODE  |  versionName: $NAME" >> $GITHUB_STEP_SUMMARY
+          echo "CODE=$CODE" >> "$GITHUB_ENV"
+          echo "NAME=$NAME" >> "$GITHUB_ENV"
+          echo "### versionCode: $CODE  |  versionName: $NAME" >> "$GITHUB_STEP_SUMMARY"
       - run: gradle assembleDebug
         working-directory: proj
       - name: Conferir assinatura
@@ -30,3 +44,55 @@ jobs:
         with:
           name: BongoCat-APK
           path: proj/app/build/outputs/apk/debug/app-debug.apk
+      - name: Publicar atualizacao
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.publicar }}
+        env:
+          GH_TOKEN: ${{ secrets.PUBLICAR_TOKEN }}
+          NOTAS: ${{ inputs.notas }}
+        run: |
+          set -e
+          if [ -z "$GH_TOKEN" ]; then
+            echo "Falta o segredo PUBLICAR_TOKEN (Settings > Secrets and variables > Actions)"
+            exit 1
+          fi
+          REPO="brazingbrazing8-debug/Bongo-cat--atualizar"
+          TAG="V${NAME}-${CODE}"
+          cp proj/app/build/outputs/apk/debug/app-debug.apk bongo-cat.apk
+          SHA=$(sha256sum bongo-cat.apk | cut -d' ' -f1)
+          TEXTO="${NOTAS:-Atualizacao $NAME}"
+          # 1) primeiro o lancamento com o APK
+          gh release create "$TAG" bongo-cat.apk --repo "$REPO" --title "$NAME" --notes "$TEXTO"
+          # 2) so depois avisa o app (version.json)
+          URL="https://github.com/$REPO/releases/download/$TAG/bongo-cat.apk"
+          # guarda a lista de celulares bloqueados ("revoked") que ja estava no version.json
+          OLD=$(gh api "repos/$REPO/contents/version.json" --jq .content 2>/dev/null | base64 -d 2>/dev/null || echo "{}")
+          OLD="$OLD" URL="$URL" SHA="$SHA" TEXTO="$TEXTO" python3 - <<'PY' > version.json
+          import json, os
+          try:
+              old = json.loads(os.environ.get("OLD") or "{}")
+          except Exception:
+              old = {}
+          d = {
+              "versionCode": int(os.environ["CODE"]),
+              "versionName": os.environ["NAME"],
+              "apkUrl": os.environ["URL"],
+              "sha256": os.environ["SHA"],
+              "notes": os.environ["TEXTO"],
+          }
+          if old.get("revoked"):
+              d["revoked"] = old["revoked"]
+          print(json.dumps(d, ensure_ascii=False, indent=2))
+          PY
+          CUR=$(gh api "repos/$REPO/contents/version.json" --jq .sha 2>/dev/null || true)
+          B64=$(base64 -w0 version.json)
+          if [ -n "$CUR" ]; then
+            gh api -X PUT "repos/$REPO/contents/version.json" -f message="Atualizar para $NAME ($CODE)" -f content="$B64" -f sha="$CUR" > /dev/null
+          else
+            gh api -X PUT "repos/$REPO/contents/version.json" -f message="Atualizar para $NAME ($CODE)" -f content="$B64" > /dev/null
+          fi
+          {
+            echo "### Atualizacao publicada"
+            echo "Versao $NAME (codigo $CODE) ja esta disponivel para o app."
+            echo "$URL"
+          } >> "$GITHUB_STEP_SUMMARY"
+
